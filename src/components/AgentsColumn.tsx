@@ -12,10 +12,10 @@ import { HomeLogins } from './HomeLogins';
 import { Notice } from './Notice';
 import { PageFrame } from './PageFrame';
 import { Row, RowAction, Rows } from './Row';
-import { agentHome, HOME_WORD } from '../data/agentHome';
+import { agentHome, loginOfAgent } from '../data/agentHome';
 import type { ApiKeysApi } from '../data/apiKeys';
 import type { ListFeed } from '../data/listEvents';
-import { AGENT_MODE_WORD, agentMode, BOX_WORD } from '../data/agentMode';
+import { AGENT_MODE_WORD, agentMode } from '../data/agentMode';
 import { formatWhen } from '../utils/format';
 import { AGENT_HELP, harnessName } from '../words';
 
@@ -160,11 +160,11 @@ const AgentPane: React.FC<{ agent: SavedAgent; onClose: () => void; unconfirmed?
       <Facts
         of={[
           ['Tool', harnessName(a.harness)],
-          ['Mode', modeCell(a, false)],
+          ['Mode', AGENT_MODE_WORD[agentMode(a) ?? '']],
           ['Access', accessWord(a)],
           ['Model', a.model],
           ['Plan', plan.map((p) => <div key={p.window}>{planLine(p, now)}</div>)],
-          ['Home', HOME_WORD[agentHome(a)]],
+          ['Setup', setupLine(a)],
           ['Package', a.from && `${a.from.package} v${a.from.version}`],
           ['Its key', a.key_id && <code>{a.key_id}</code>],
           ['Made', formatWhen(a.created)],
@@ -177,7 +177,7 @@ const AgentPane: React.FC<{ agent: SavedAgent; onClose: () => void; unconfirmed?
           ],
         ]}
       />
-      {a.access === 'subscription' && agentHome(a) === 'agent' && <HomeLogins agent={a} machines={machines} unconfirmed={unconfirmed} />}
+      {loginOfAgent(a) === 'home' && <HomeLogins agent={a} machines={machines} unconfirmed={unconfirmed} />}
       {a.description?.trim() && (
         <InfoPart title="Instructions">
           <LongText text={a.description} />
@@ -261,24 +261,29 @@ const accessWord = (a: SavedAgent) => ACCESS_WORDS[a.access] ?? a.access;
 const savedLine = (a: SavedAgent) => [modeWord(a), accessWord(a), a.model].filter(Boolean).join(' · ');
 
 // Its mode, then its box where that says something: in a copy the box always stays.
-const modeParts = (a: SavedAgent): [string, string?] => {
-  const m = agentMode(a) ?? '';
-  const box = { '': undefined, none: 'no box', asker: `box ${BOX_WORD.asker.toLowerCase()}` }[a.box ?? ''];
-  return m === 'copy' || !box ? [AGENT_MODE_WORD[m]] : [AGENT_MODE_WORD[m], box];
-};
-const modeWord = (a: SavedAgent) => modeParts(a).join(', ');
+const boxWord = (a: SavedAgent) => (agentMode(a) === 'copy' ? undefined : a.box === 'none' ? 'no box' : a.box === 'asker' ? 'box as whoever asks it' : undefined);
+const modeParts = (a: SavedAgent) => [AGENT_MODE_WORD[agentMode(a) ?? ''], boxWord(a)];
+const modeWord = (a: SavedAgent) => modeParts(a).filter(Boolean).join(', ');
 
-// The same with what its box means on hover. In a column, which would cut a long one
-// off, the box has its own line.
-const modeCell = (a: SavedAgent, column = true) => {
+// The same with what its box means on hover. The column would cut a long one off, so
+// the box has its own line there.
+const modeCell = (a: SavedAgent) => {
   const [mode, box] = modeParts(a);
   if (!box || (a.mode && a.box === 'none')) return modeWord(a);
   return (
-    <span title={a.box && AGENT_HELP.boxes[a.box]}>
-      {mode},{column ? <br /> : ' '}
+    <span title={boxHelp(a)}>
+      {mode},<br />
       {box}
     </span>
   );
+};
+const boxHelp = (a: SavedAgent) => (a.box ? AGENT_HELP.boxes[a.box] : undefined);
+
+// What an agent has that a new one does not get, in one line, for its page: the
+// person's own setup, and its box. Nothing for any other.
+const setupLine = (a: SavedAgent) => {
+  const line = [agentHome(a) === 'person' && 'uses your own setup', boxWord(a)].filter(Boolean).join(', ');
+  return line && <span title={boxWord(a) && boxHelp(a)}>{line[0].toUpperCase() + line.slice(1)}</span>;
 };
 
 // A saved agent's role in one line: the first of its description, which holds

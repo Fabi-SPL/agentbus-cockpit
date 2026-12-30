@@ -122,7 +122,7 @@ describe('3. a delivered answer is a reply card', () => {
 
   it('reads the origin’s reply_to', () => {
     expect(turnOrigin({ kind: 'result', session: 'c', turn: 't_c1', agent: 'ag_reviewer', reply_to: 'm_0123456789abcdef' })?.replyTo).toBe('m_0123456789abcdef');
-    expect(deliveredResult(prompt)).toEqual({ state: 'finished', reply: 'No findings. **Ship it.**' });
+    expect(deliveredResult(prompt)).toEqual({ state: 'finished', turn: 't_c1', session: 'c', reply: 'No findings. **Ship it.**' });
   });
 
   it('shows from which agent, the ask, the asked turn’s state, the result and a link to the child thread, never as the person', async () => {

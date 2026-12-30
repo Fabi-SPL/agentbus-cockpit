@@ -78,6 +78,9 @@ export function listsOf(e: CockpitEvent): readonly ListName[] {
 export const SETTLE_MS = 200;
 // The longest wait before a failed read is tried again.
 const RETRY_MAX_MS = 30_000;
+// How often a read of the turns, of their notes, or of the turn that took a
+// message may fail in a row before it waits for the next event.
+export const READ_TRIES = 5;
 
 export interface ListFeed {
   // The lists are polled: the page on screen wants the stream, and it is not
@@ -91,6 +94,10 @@ export interface ListFeed {
   // stores the event before it marks the message delivered, so a read made
   // then may still say pending, or list the message's turn as queued.
   given: ReadonlyMap<string, string>;
+  // How many times events may have been missed: the stream started over, came
+  // back after a drop, or said some were lost. What was read before the last
+  // one may be out of date.
+  missed(): number;
   // Calls read when list changed; returns how to stop.
   follow(list: ListName, read: () => void): () => void;
   // One streamed event.
@@ -112,8 +119,10 @@ export function useListFeed(stream: boolean): ListFeed {
     const due = new Set<ListName>();
     let settle: ReturnType<typeof setTimeout> | null = null;
     let behind = false;
+    let missed = 0;
     const tell = (names: readonly ListName[]) => {
       if (names.length === 0) return;
+      if (names === ALL) missed++;
       for (const n of names) due.add(n);
       settle ??= setTimeout(() => {
         settle = null;
@@ -124,6 +133,7 @@ export function useListFeed(stream: boolean): ListFeed {
       }, SETTLE_MS);
     };
     return {
+      missed: () => missed,
       follow(list: ListName, read: () => void) {
         const set = readers.get(list) ?? new Set();
         readers.set(list, set.add(read));
@@ -152,7 +162,7 @@ export function useListFeed(stream: boolean): ListFeed {
   useEffect(() => () => feed.stop(), [feed]);
   const polled = stream && !up;
   return useMemo(
-    () => ({ polled, stream, given, follow: feed.follow, hear: feed.hear, restarted: feed.restarted, connected: feed.connected }),
+    () => ({ polled, stream, given, missed: feed.missed, follow: feed.follow, hear: feed.hear, restarted: feed.restarted, connected: feed.connected }),
     [polled, stream, given, feed]
   );
 }

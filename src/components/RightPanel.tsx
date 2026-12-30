@@ -23,6 +23,7 @@ import { CallPanel, CallTab } from './CallPanel';
 import { LoadContext } from './ContextTab';
 import { ChevIcon, CopyButton, DownIcon } from './Icons';
 import { PanelHead } from './PanelHead';
+import { TurnError } from './TurnError';
 import { ToolsTab } from './ToolsTab';
 import { formatElapsed, liveStatus, toolResult } from '../data/liveStatus';
 import { useNow } from '../utils/useNow';
@@ -350,6 +351,7 @@ const TurnPanel: React.FC<TurnPanelProps> = ({
       <section id="right">
         {head}
         <div id="d-body">
+          <TurnError turn={turn} />
           <Loading />
         </div>
       </section>
@@ -600,6 +602,7 @@ const TurnPanel: React.FC<TurnPanelProps> = ({
 
         {tab === 'result' && (
           <div>
+            <TurnError turn={turn} />
             {/* turn.reply is the one source of the turn's text: App fills it
                 from the single turn (its whole reply) first, then the events.
                 Prefer it so a turn's whole reply is not replaced by the events'

@@ -10,8 +10,8 @@ import { SETTLE_MS } from '../data/listEvents';
 import { FOLDER_CHECK_POLL_MS, LiveDataSource } from '../data/LiveDataSource';
 import { resetClock } from '../data/liveStatus';
 import { buildTurns } from '../data/turns';
-import { CockpitEvent } from '../types';
-import { fieldNames, folderInput, folderNames, folderRows, openFolders, choose as chooseOpt, click, continuedLine, ev, flush, optionsOf, panelOpen, render, rowSession, selectIn, shownSession, untilAdvanced } from './helpers';
+import { CockpitEvent, Harness } from '../types';
+import { fieldNames, folderInput, folderNames, folderRows, openFolders, choose as chooseOpt, click, continuedLine, ev, flush, optionsOf, packagesFor, panelOpen, render, rowSession, selectIn, shownSession, untilAdvanced } from './helpers';
 
 const BASE = 'http://cockpit.test';
 
@@ -190,10 +190,16 @@ function fakeService(opts: {
     if (p === '/api/v0/runners') return json({ runners: opts.runners ?? [], pending: [], record: null });
     if (p === '/api/v0/keys') return json({ keys: [] });
     if (p === '/api/v0/keys/me') return json({ id: 'key_00000000000000aa', name: 'mine', policy: {}, version: 1 });
-    if (p === '/api/v0/packages') return json({ packages: [] });
+    // One for each harness that works here.
+    const packages = await packagesFor(((opts.agents ?? []) as Harness[]).filter((h) => !h.disabled)).loadPackages();
+    if (p === '/api/v0/packages') return json({ packages });
+    const pkg = packages.find((x) => p === `/api/v0/packages/agent/${x.package}`);
+    if (pkg) return json(pkg);
     if (p === '/api/v0/agents' && method === 'GET') return json({ agents: state.saved });
     if (p === '/api/v0/agents' && method === 'POST') {
-      const f = body as Record<string, unknown>;
+      // The body's fields go over the package's.
+      const { from, ...over } = body as { from: { package: string } };
+      const f: Record<string, unknown> = { ...packages.find((x) => x.package === from.package)!.spec, ...over, from };
       if (state.saved.some((a) => String(a.name).toLowerCase() === String(f.name).toLowerCase()))
         return json({ error: `an agent named "${f.name}" already exists` }, 400);
       const made = { id: `a_${state.saved.length + 1}`, ...f };
@@ -296,6 +302,7 @@ function fakeService(opts: {
       const list = Object.values(state.events).flat().filter((e) => e.turn === turn);
       return json({ store: 'st_1', events: list, next_after: null });
     }
+    if (m && method === 'GET' && url.searchParams.get('kind') === 'context.added') return json({ store: 'st_1', events: [], next_after: null });
     if (p === '/api/v0/events') {
       const stream = new ReadableStream<Uint8Array>({
         start(c) {
@@ -1435,36 +1442,25 @@ describe('The prompt box', () => {
     r.unmount();
   });
 
-  it('is disabled for a session started in a terminal, with the reason', async () => {
-    const svc = fakeService({ sessions: [row('s1', { resumable: false })], events: { s1: oneTurn('s1', 'first') } });
+  // From a service before 0.7.8, which gives no why.
+  it.each([
+    ['started in a terminal', {}],
+    ['whose first turn did not start', { agent: 'claude', state: 'failed', error: 'the agent could not be started.' }],
+    ['that cannot continue', { agent: 'claude' }],
+  ])('is disabled for a session %s, with one neutral line and no reason made up', async (_what, fields) => {
+    const svc = fakeService({ sessions: [row('s1', { resumable: false })], events: { s1: oneTurn('s1', 'first') }, turnFields: { 'T1-s1': fields } });
     const r = await mount(svc);
     expect((r.container.querySelector('#c-reply textarea') as HTMLTextAreaElement).disabled).toBe(true);
-    expect(r.container.querySelector('#c-reply .reply-why')?.textContent).toBe('Started in a terminal. Continue it there.');
+    expect(r.container.querySelector('#c-reply .reply-why')?.textContent).toBe('This session takes no more turns.');
     r.unmount();
   });
 
-  it('says why when a cockpit session’s first turn did not start', async () => {
-    const svc = fakeService({
-      sessions: [row('s1', { resumable: false })],
-      events: { s1: oneTurn('s1', 'first') },
-      turnFields: { 'T1-s1': { agent: 'claude', state: 'failed', error: 'the agent could not be started.' } },
-    });
+  it('says why a session takes no more turns in the service’s words, and gates nothing', async () => {
+    const why = 'This session ran on neon, which was removed, so the session takes no more turns. Start a new session.';
+    const svc = fakeService({ sessions: [row('s1', { resumable: false, why })], events: { s1: oneTurn('s1', 'first') } });
     const r = await mount(svc);
-    expect((r.container.querySelector('#c-reply textarea') as HTMLTextAreaElement).disabled).toBe(true);
-    expect(r.container.querySelector('#c-reply .reply-why')?.textContent).toBe(
-      'The first turn did not start: the agent could not be started. Start a new session.'
-    );
-    r.unmount();
-  });
-
-  it('never says terminal for a cockpit session that cannot continue', async () => {
-    const svc = fakeService({
-      sessions: [row('s1', { resumable: false })],
-      events: { s1: oneTurn('s1', 'first') },
-      turnFields: { 'T1-s1': { agent: 'claude' } },
-    });
-    const r = await mount(svc);
-    expect(r.container.querySelector('#c-reply .reply-why')?.textContent).toBe('This session cannot take another message. Start a new one.');
+    expect(r.container.querySelector('#c-reply .reply-why')?.textContent).toBe(why);
+    expect((r.container.querySelector('#c-reply textarea') as HTMLTextAreaElement).disabled).toBe(false);
     r.unmount();
   });
 
@@ -1870,15 +1866,14 @@ describe('Agents', () => {
     const r = await mount(svc);
     await click(r.container.querySelector('#agents button.add-agent'));
     await settle();
-    expect(fieldNames()).toEqual(['From', 'Name', 'Access', 'Model (optional)', 'Description (optional)', 'Setup', 'Its key may']);
+    expect(fieldNames()).toEqual(['Package', 'Name', 'Access', 'Model (optional)', 'Description (optional)', 'Setup', 'Its key may']);
     const form = r.container.querySelector('.agent-form')!;
-    // A harness or an access the service marks not available is left out, not shown disabled.
-    expect((await optionsOf(form, 'from')).map((o) => o[0])).not.toContain('harness:opencode');
+    // An access the service marks not available is left out, not shown disabled.
     expect(form.querySelector('[data-access="api"]')).toBeNull();
     expect(form.textContent).not.toMatch(/Not available yet|coming soon/i);
     expect(form.querySelector('select')).toBeNull();
     // A subscription agent starts with no model, so the harness picks its
-    // own; the name is From's, or a free one near it.
+    // own; the name is the package's, or a free one near it.
     expect((form.querySelector('input[name="name"]') as HTMLInputElement).value).toBe('Claude Code 2');
     const models = (await optionsOf(form, 'model')).map((o) => o[0]);
     expect(models).toEqual(['sonnet', 'opus', 'haiku', '']);
@@ -1907,7 +1902,7 @@ describe('Agents', () => {
     expect((form().querySelector('input[name="name"]') as HTMLInputElement).value).toBe('Codex 2');
     await submitForm(form());
     const post = svc.reqs.find((q) => q.path === '/api/v0/agents' && q.method === 'POST');
-    expect(post?.body).toEqual({ name: 'Codex 2', harness: 'codex', access: 'subscription', mode: 'direct', home: 'person' });
+    expect(post?.body).toEqual({ from: { package: 'codex' }, name: 'Codex 2' });
     r.unmount();
   });
 
@@ -1928,14 +1923,7 @@ describe('Agents', () => {
     expect(form().querySelector('details.ad-advanced')).toBeNull();
     await submitForm(form());
     const post = svc.reqs.find((q) => q.path === '/api/v0/agents' && q.method === 'POST');
-    expect(post?.body).toEqual({
-      name: 'Claude Code 2',
-      harness: 'claude',
-      access: 'openrouter',
-      model: 'qwen/qwen3-coder:free',
-      mode: 'direct',
-      home: 'person',
-    });
+    expect(post?.body).toEqual({ from: { package: 'claude' }, name: 'Claude Code 2', access: 'openrouter', model: 'qwen/qwen3-coder:free' });
     // The form closes, and the new agent is a row of the Agents column, with
     // no session yet.
     expect(r.container.querySelector('.agent-form')).toBeNull();
@@ -2168,11 +2156,11 @@ describe('The turn list from the API', () => {
     expect(eventReads(svc, 'T1-s1')).toBe(1);
     expect(eventReads(svc, 'T2-s1')).toBe(0);
     // Every read of a session's events names one turn, or only its "!"
-    // commands from before 0.5 (the command.* kinds).
+    // commands from before 0.5 (the command.* kinds) or its turns' notes.
     expect(
       svc.reqs.some((q) => {
         const p = new URLSearchParams(q.query);
-        return /\/sessions\/[^/]+\/events$/.test(q.path) && !p.has('turn') && !(p.get('kind') ?? '').startsWith('command.');
+        return /\/sessions\/[^/]+\/events$/.test(q.path) && !p.has('turn') && !/^(command\.|context\.added$)/.test(p.get('kind') ?? '');
       })
     ).toBe(false);
     r.unmount();
@@ -2954,6 +2942,9 @@ describe('what the cockpit asks the service for (performance, 2026-11-28)', () =
     await settle();
     const lists = () => svc.reqs.filter((q) => q.method === 'GET' && q.path === '/api/v0/turns' && (q.query ?? '').includes('session=s1')).length;
     const texts = () => svc.reqs.filter((q) => q.method === 'GET' && /^\/api\/v0\/turns\/[^/]+$/.test(q.path)).length;
+    const notes = () => svc.reqs.filter((q) => (q.query ?? '').includes('kind=context.added')).length;
+    // What all 200 turns were given is one read.
+    expect(notes()).toBe(1);
     // Opened: both pages of the list once, and the text of the newest 20 turns.
     expect({ lists: lists(), texts: texts() }).toEqual(CALLS.open);
     const bubbles = () => [...r.container.querySelectorAll('#convo .tb')].map((t) => t.querySelector('.m-user .bubble')?.textContent ?? '');
@@ -2991,6 +2982,8 @@ describe('what the cockpit asks the service for (performance, 2026-11-28)', () =
       }
       await settle();
       expect({ lists: lists() - before, texts: textReads.mock.calls.length, endPolls: endPolls.mock.calls.length }).toEqual(CALLS.poll);
+      // Once more, for the turn that started; the stream brings the rest.
+      expect(notes()).toBe(2);
       expect(r.container.querySelector('#convo')!.textContent).toContain('message 201');
     } finally {
       textReads.mockRestore();

@@ -63,6 +63,8 @@ export interface ApiTurn {
   stopped?: boolean;
   unsettled?: boolean;
   error?: string;
+  // The last lines the agent wrote to stderr, when it exited with an error.
+  error_tail?: string;
   outcome?: string;
   exit_code?: number;
   // A turn of the shell agent, once it ended: the end of what its line wrote

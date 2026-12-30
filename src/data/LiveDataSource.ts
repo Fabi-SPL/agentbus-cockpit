@@ -4,7 +4,7 @@ import { sessionAgentBody } from './sessionAgent';
 import { type AutomationsApi, automationsApi } from './automations';
 import { type Ask, IntegrationsApi, integrationsApi } from './integrations';
 import { ApiKey, apiKeysOf, CostRow, KeyMade, KeyPolicy, KeyRequest, KeySignIn, MadeKey } from './apiKeys';
-import { AgentCreate, AgentPackage, CatalogPackage, catalogOf, packageOf, packagesOf, PackageSummary } from './packages';
+import { AgentCreate, AgentPackage, CatalogPackage, catalogOf, checkedOf, PackageChecked, packageOf, packagesOf, PackageSummary } from './packages';
 import { sessionStartBody } from './sessionStart';
 import {
   QueuedTurn,
@@ -150,6 +150,7 @@ function turnRow(t: ApiTurn, n: number): Turn {
     retry: t.origin?.kind === 'retry' || undefined,
     state: t.state,
     error: turnError((t as { error?: unknown }).error),
+    errorTail: turnError(t.error_tail),
     exitCode: typeof t.exit_code === 'number' ? t.exit_code : undefined,
     outputBytes: typeof t.output_bytes === 'number' ? t.output_bytes : undefined,
     stopped: t.stopped === true || t.state === 'canceled' || undefined,
@@ -521,7 +522,7 @@ export class LiveDataSource implements DataSource {
     const started = !!t.started_seq;
     const failed = ended && !started && t.state !== 'completed';
     const why = t.error || (t.state === 'canceled' ? 'stopped before it started' : `the turn ${t.state}`);
-    return { ended, failed, why: failed ? why : undefined };
+    return { ended, failed, why: failed ? why : undefined, startedSeq: t.started_seq || undefined };
   }
 
   // GET /api/v0/turns/<id>?session=<id>: the whole prompt and reply of one
@@ -560,8 +561,8 @@ export class LiveDataSource implements DataSource {
   }
 
   // POST /api/v0/agents: 201 with the new agent; 400 with why a field is refused.
-  // With `from`, the agent starts from a package and the body's own fields
-  // lie over the package's (DESIGN_packages 5.2).
+  // It is made from a package, and the body's own fields lie over the package's
+  // (DESIGN_packages 5.2).
   async createAgent(f: AgentCreate): Promise<SavedAgent> {
     return this.send('POST', '/api/v0/agents', f);
   }
@@ -585,6 +586,17 @@ export class LiveDataSource implements DataSource {
     const res = await this.request(`${this.baseUrl}/api/v0/packages/agent/${encodeURIComponent(name)}`, { headers: this.headers() });
     if (!res.ok) throw new Error(await apiError(res));
     return packageOf(await res.json());
+  }
+
+  // POST /api/v0/packages/check: whether a file is a package. It stores nothing.
+  async checkAgentPackage(file: string): Promise<PackageChecked> {
+    const res = await this.request(`${this.baseUrl}/api/v0/packages/check`, {
+      method: 'POST',
+      headers: { ...this.headers(), 'Content-Type': 'application/yaml' },
+      body: file,
+    });
+    if (!res.ok) throw new Error(await apiError(res));
+    return checkedOf(await res.json());
   }
 
   // GET /api/v0/packages/{kind}/{name}: a package's whole description, the
@@ -864,10 +876,17 @@ export class LiveDataSource implements DataSource {
     return (await this.eventsOfKinds(sessionId, COMMAND_KINDS)).map(shellRun).filter((r): r is ShellRun => !!r);
   }
 
-  // Every event of the session of these kinds, oldest first.
-  private async eventsOfKinds(sessionId: string, kinds: readonly string[]): Promise<CockpitEvent[]> {
+  // GET /api/v0/sessions/<id>/events?kind=context.added
+  async getNotes(sessionId: string, range?: { store?: string; from?: number; before?: number }): Promise<CockpitEvent[]> {
+    return this.eventsOfKinds(sessionId, ['context.added'], range);
+  }
+
+  // Every event of the session of these kinds, oldest first; with a range, only
+  // those from its seq on, and no page after the one that reaches before.
+  private async eventsOfKinds(sessionId: string, kinds: readonly string[], range: { store?: string; from?: number; before?: number } = {}): Promise<CockpitEvent[]> {
+    const { store, from, before } = range;
     const out: CockpitEvent[] = [];
-    let cursor: { store: string; after: number } | null = null;
+    let cursor: { store: string; after: number } | null = store && from ? { store, after: from - 1 } : null;
     for (;;) {
       const params = new URLSearchParams({ kind: kinds.join(','), limit: '1000' });
       if (cursor) {
@@ -880,7 +899,7 @@ export class LiveDataSource implements DataSource {
       if (!res.ok) throw new Error(await apiError(res));
       const data = await res.json();
       out.push(...((data.events || []) as CockpitEvent[]));
-      if (data.next_after === null || data.next_after === undefined) return out;
+      if (data.next_after === null || data.next_after === undefined || (before !== undefined && data.next_after >= before)) return out;
       cursor = { store: data.store, after: data.next_after };
     }
   }

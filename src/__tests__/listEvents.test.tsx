@@ -75,6 +75,14 @@ function fakeService() {
     failTurns: 0,
     // Reads of the turn list wait until release().
     holdTurns: false,
+    // The session's context.added events in the record.
+    notes: [] as ({ seq: number } & Record<string, unknown>)[],
+    // The next this many reads of them fail.
+    failNotes: 0,
+    // The events of one turn, by its id.
+    turnEvents: {} as Record<string, object[]>,
+    // The session's turns on the page before the newest.
+    older: [] as Row[],
   };
   const count = (k: string) => (reads[k] = (reads[k] ?? 0) + 1);
   const fetch = vi.fn(async (input: string, init?: RequestInit) => {
@@ -111,7 +119,9 @@ function fakeService() {
       count(`/turns of ${id}`);
       if (s.holdSessions) await new Promise<void>((done) => held.push(done));
       if (s.failSessions.includes(id)) return json({ error: 'busy' }, 500);
-      return json({ store: s.store, seq: s.seq, turns: s.turns.filter((t) => t.session === id), next_before: null });
+      // Newest first, as the service lists them.
+      const page = url.searchParams.get('before') ? s.older : s.turns.filter((t) => t.session === id);
+      return json({ store: s.store, seq: s.seq, turns: [...page].reverse(), next_before: page !== s.older && s.older.length > 0 ? 80 : null });
     }
     if (p === '/sessions')
       return json({
@@ -123,9 +133,17 @@ function fakeService() {
     if (p === '/runners') return s.failRunners ? json({ error: 'busy' }, 500) : json({ runners: s.runners, pending: s.pending });
     if (p === '/agents') return json({ agents: [{ id: 'a1', name: 'Claude', harness: 'claude', access: 'subscription' }] });
     if (p === '/version') return json({ version: s.version, modified: false });
-    if (p.startsWith('/turns/')) return json({ turn: s.turns.find((t) => p === `/turns/${t.id}`) ?? null });
+    if (p.startsWith('/turns/')) return json({ turn: [...s.older, ...s.turns].find((t) => p === `/turns/${t.id}`) ?? null });
     if (p.includes('/messages/')) return json(s.message);
-    if (p.endsWith('/events')) return json({ store: s.store, seq: s.seq, events: [] });
+    if (p.endsWith('/events') && url.searchParams.get('kind') === 'context.added') {
+      count('notes');
+      if (s.failNotes > 0) {
+        s.failNotes--;
+        return json({ error: 'busy' }, 500);
+      }
+      return json({ store: s.store, seq: s.seq, events: s.notes.filter((n) => n.seq > Number(url.searchParams.get('after') ?? 0)) });
+    }
+    if (p.endsWith('/events')) return json({ store: s.store, seq: s.seq, events: s.turnEvents[url.searchParams.get('turn') ?? ''] ?? [] });
     return json({ error: 'not found' }, 404);
   });
   const send = (line: string) => streams.forEach((c) => c.enqueue(enc.encode(`${line}\n\n`)));
@@ -323,30 +341,171 @@ describe('the lists follow events', () => {
     await act(async () => void r.container.querySelector('#c-reply form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
   }
 
-  it('a message given as a note shows delivered from the event, though its read still says pending', async () => {
+  // Where the conversation shows a text: inside a turn, or in a row at the end.
+  const places = (r: Rendered, text: string) =>
+    [...r.container.querySelectorAll('#convo .bubble')].filter((b) => b.textContent === text).map((b) => (b.closest('.m-steer') ? 'turn' : 'end'));
+  const row = (n: number, state: string, over: object = {}): Row => ({ id: `t_${n}`, session: 's1', number: n, agent: 'claude', state, asked: `2026-12-23T10:00:0${n}Z`, started: `2026-12-23T10:01:0${n}Z`, started_seq: 100 + n, model_calls: 1, ...over });
+
+  it('a message given as a note moves into its turn from the event, though its read still says pending', async () => {
     svc.s.turns = [working()];
     const r = await open();
     await send(r, 'also this');
     await pass(20_000);
     expect(svc.n(MESSAGE)).toBe(1);
-    expect(r.container.querySelector('.tb.pending')).not.toBeNull();
-    expect(r.container.querySelector('.tb.pending.delivered')).toBeNull();
+    expect(places(r, 'also this')).toEqual(['end']);
     svc.push(NOTE);
     await pass(1000);
-    expect(r.container.querySelectorAll('.tb.pending.delivered')).toHaveLength(1);
+    expect(places(r, 'also this')).toEqual(['turn']);
     await pass(20_000);
-    expect(r.container.querySelectorAll('.tb.pending.delivered')).toHaveLength(1);
+    expect(places(r, 'also this')).toEqual(['turn']);
     expect(svc.n(MESSAGE)).toBeLessThanOrEqual(2);
   });
 
-  it('a note given before the send was answered shows delivered too', async () => {
+  it('a note given before the send was answered shows in its turn alone too', async () => {
     svc.s.turns = [working()];
     const r = await open();
     svc.push(NOTE);
     await pass(1000);
     await send(r, 'also this');
     await pass(1000);
-    expect(r.container.querySelectorAll('.tb.pending.delivered')).toHaveLength(1);
+    expect(places(r, 'also this')).toEqual(['turn']);
+  });
+
+  it('it stays in its turn alone once that turn ended and later ones ran, with another message waiting, and after a reload', async () => {
+    const other = row(3, 'submitted', { started: undefined, started_seq: undefined, prompt: 'a result that waits', origin: { kind: 'asked' }, message: 'm_9' });
+    svc.s.turns = [{ ...working(), model_calls: 1 }, other];
+    const r = await open();
+    await send(r, 'also this');
+    await pass(1000);
+    expect([places(r, 'also this'), places(r, 'a result that waits')]).toEqual([['end'], ['end']]);
+    svc.push(NOTE);
+    await pass(1000);
+    expect([places(r, 'also this'), places(r, 'a result that waits')]).toEqual([['turn'], ['end']]);
+    // The turn ends, and the one that waited runs: its events take the live place.
+    svc.s.turns = [{ ...working(), state: 'completed', model_calls: 1 }, { ...other, ...row(3, 'working') }];
+    svc.push({ kind: 'turn.ended', turn: 't_1', job_session: 's1', state: 'completed' });
+    svc.push({ kind: 'turn.started', session: 's1', turn: 't_3' });
+    await pass(2000);
+    expect(places(r, 'also this')).toEqual(['turn']);
+    svc.s.turns = [svc.s.turns[0], row(3, 'completed'), row(4, 'completed')];
+    svc.push({ kind: 'turn.ended', turn: 't_3', job_session: 's1', state: 'completed' });
+    svc.push({ kind: 'turn.started', session: 's1', turn: 't_4' });
+    svc.push({ kind: 'turn.ended', turn: 't_4', job_session: 's1', state: 'completed' });
+    await pass(3000);
+    expect(r.container.querySelectorAll('#convo .tb').length).toBe(3);
+    expect(places(r, 'also this')).toEqual(['turn']);
+    // A reload: a fresh page, with only the record to read.
+    r.unmount();
+    svc.s.notes = [{ id: 'e_note', seq: 95, time: '2026-12-23T10:00:30Z', ...NOTE }];
+    const again = await open();
+    expect(places(again, 'also this')).toEqual(['turn']);
+  });
+
+  it('with the stream down, a delivered message stays at the end until its turn is read to hold it', async () => {
+    svc.s.turns = [working()];
+    const r = await open();
+    await send(r, 'also this');
+    svc.s.eventsDown = true;
+    svc.drop();
+    svc.s.message = { state: 'delivered', delivered_to: 't_1' };
+    await pass(5000);
+    expect(places(r, 'also this')).toEqual(['end']);
+    svc.s.notes = [{ id: 'e_note', seq: 95, time: '2026-12-23T10:00:30Z', ...NOTE }];
+    await pass(5000);
+    expect(places(r, 'also this')).toEqual(['turn']);
+  });
+
+  // A note the record holds and the stream did not bring.
+  const stored = (turn: string, seq: number) => ({ ...NOTE, id: `e_${turn}`, seq, time: '2026-12-23T10:00:30Z', turn });
+
+  it.each([
+    ['with every turn loaded', []],
+    ['with older turns not read', [row(0, 'completed', { id: 't_0', number: 0, started_seq: 40 })]],
+  ])('a message a turn not listed yet took stays until that turn is read and shows it: %s', async (_what, older) => {
+    svc.s.turns = [{ ...working(), number: 5 }];
+    svc.s.older = older;
+    const r = await open();
+    await send(r, 'also this');
+    await pass(1000);
+    // The newer turn is in the record; no event of it has come.
+    svc.s.turns = [{ ...svc.s.turns[0], state: 'completed' }, row(6, 'working', { started_seq: 106 })];
+    svc.s.notes = [stored('t_6', 107)];
+    svc.s.message = { state: 'delivered', delivered_to: 't_6' };
+    svc.s.holdSessions = true;
+    svc.push({ kind: 'turn.asked', turn: 't_7', job_session: 's9' });
+    await pass(2000);
+    expect(places(r, 'also this')).toEqual(['end']);
+    svc.release();
+    await pass(3000);
+    expect(places(r, 'also this')).toEqual(['turn']);
+  });
+
+  it('a message a turn before the oldest loaded took leaves the end, and shows once that turn is loaded', async () => {
+    svc.s.turns = [{ ...working(), number: 5 }];
+    svc.s.older = [row(4, 'completed', { started_seq: 40 })];
+    const r = await open();
+    await send(r, 'also this');
+    svc.s.notes = [stored('t_4', 45)];
+    svc.s.message = { state: 'delivered', delivered_to: 't_4' };
+    svc.push({ kind: 'turn.asked', turn: 't_7', job_session: 's9' });
+    await pass(2000);
+    expect(places(r, 'also this')).toEqual([]);
+    await click(r.container.querySelector('.c-older-load'));
+    await pass(2000);
+    expect(places(r, 'also this')).toEqual(['turn']);
+  });
+
+  it('a message a late read of the live turn brings shows after that turn ends, though the first read of the notes failed', async () => {
+    svc.s.turns = [row(0, 'completed', { id: 't_0', started_seq: 50 }), { ...working(), model_calls: 1 }];
+    svc.s.notes = [stored('t_1', 95)];
+    svc.s.turnEvents = { t_1: [{ id: 'e_start', seq: 90, kind: 'turn.started', session: 's1', turn: 't_1', time: '2026-12-23T10:00:00Z' }, stored('t_1', 95)] };
+    svc.s.failNotes = 1;
+    const r = await open();
+    svc.push({ kind: 'model.requested', session: 's1', turn: 't_1' });
+    await pass(3000);
+    expect(places(r, 'also this')).toEqual(['turn']);
+    svc.s.turns = [svc.s.turns[0], { ...svc.s.turns[1], state: 'completed' }];
+    svc.push({ kind: 'turn.ended', turn: 't_1', job_session: 's1', state: 'completed' });
+    await pass(3000);
+    expect(places(r, 'also this')).toEqual(['turn']);
+  });
+
+  it.each([
+    ['events lost', { kind: 'events.dropped', all_sessions: true }, 't_1'],
+    ['a turn a refresh brings', { kind: 'turn.ended', turn: 't_2', job_session: 's1', state: 'completed' }, 't_2'],
+  ])('a note the stream did not bring is read: %s', async (_what, event, turn) => {
+    svc.s.turns = [{ ...working(), model_calls: 1 }];
+    const r = await open();
+    if (turn === 't_2') svc.s.turns = [svc.s.turns[0], row(2, 'completed')];
+    svc.s.notes = [stored(turn, 150)];
+    svc.push(event);
+    await pass(3000);
+    expect(places(r, 'also this')).toEqual(['turn']);
+  });
+
+  it('no read repeats without end: the notes always fail, or never hold the message', async () => {
+    svc.s.turns = [{ ...working(), model_calls: 1 }];
+    svc.s.failNotes = Infinity;
+    const r = await open();
+    await send(r, 'also this');
+    svc.s.message = { state: 'delivered', delivered_to: 't_1' };
+    svc.push({ kind: 'turn.asked', turn: 't_7', job_session: 's9' });
+    await pass(60_000);
+    const reads = () => ['notes', '/turns?session', MESSAGE].map(svc.n);
+    const before = reads();
+    await pass(120_000, 2000);
+    expect(reads()).toEqual(before);
+    expect(places(r, 'also this')).toEqual(['end']);
+    // The next cause asks again; the notes now read hold nothing of it.
+    svc.s.failNotes = 0;
+    svc.push({ kind: 'events.dropped', all_sessions: true });
+    await pass(5000);
+    const after = reads();
+    // Once for the events lost, and once for the message said to be delivered.
+    expect(after[0]).toBe(before[0] + 2);
+    await pass(120_000, 2000);
+    expect(reads()).toEqual(after);
+    expect(places(r, 'also this')).toEqual(['end']);
   });
 
   it("a given message's turn leaves the queue, though the list still has it queued", async () => {

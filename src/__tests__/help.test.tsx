@@ -70,7 +70,7 @@ describe('the mouse', () => {
 });
 
 const AGENT = { id: 'a_1', name: 'Claude Code · opus · Subscription', harness: 'claude', access: 'subscription', model: 'opus', mode: 'direct' } as SavedAgent;
-const TIP = "Claude Code: the tool that runs it\nopus: its model\nSubscription: reaches the model with the tool's own sign-in, on your plan";
+const TIP = "Claude Code: the tool that runs it\nopus: its model\nSubscription: reaches the model with the tool's own login, on your plan";
 
 describe("an agent's line", () => {
   it('says what each part is, and a name of its own first', () => {

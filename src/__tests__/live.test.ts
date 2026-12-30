@@ -639,8 +639,8 @@ describe('LiveDataSource', () => {
     expect(urls[0]).toBe(`${BASE}/api/v0/turns/q?session=s1`);
     expect(await src.queuedTurn('s1', 'gone')).toEqual({ ended: true, failed: true, why: 'stopped before it started' });
     expect(await src.queuedTurn('s1', 'refused')).toEqual({ ended: true, failed: true, why: 'the session is closed' });
-    expect(await src.queuedTurn('s1', 'ran')).toEqual({ ended: true, failed: false, why: undefined });
-    expect(await src.queuedTurn('s1', 'done')).toEqual({ ended: true, failed: false, why: undefined });
+    expect(await src.queuedTurn('s1', 'ran')).toEqual({ ended: true, failed: false, why: undefined, startedSeq: 12 });
+    expect(await src.queuedTurn('s1', 'done')).toEqual({ ended: true, failed: false, why: undefined, startedSeq: 13 });
   });
 });
 

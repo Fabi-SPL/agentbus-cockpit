@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Many walks through the agent form, each a row of steps a person or someone
-// else takes: From, the box, a switch, a typed text, the key changed
+// else takes: From, a switch, a typed text, the key changed
 // elsewhere, and a save in which one call fails or none. After each step the form
 // shows exactly the lines worked out here from the steps, and says them in words;
 // once it closes, the key holds them. The service is a small one, with the rules
@@ -32,6 +32,9 @@ const PACKAGES: AgentPackage[] = POLICIES.slice(2).map((policy, i) => ({
   kind: 'agent', package: `p${i}`, version: 1, needs: { policy }, spec: { name: `P${i}`, harness: 'claude', access: 'subscription', mode: i % 2 ? 'copy' : 'direct' },
 }));
 
+// The one the form opens on, which lists none.
+const PLAIN: AgentPackage = { kind: 'agent', package: 'claude', version: 1, title: 'Claude Code', spec: { name: 'claude', harness: 'claude', access: 'subscription', mode: 'direct' } };
+
 // The same numbers on every run.
 function dice(seed: number) {
   let a = seed * 0x9e3779b1;
@@ -53,15 +56,6 @@ const switched = (p: KeyPolicy, l: Level, may: boolean, none: boolean): KeyPolic
   const rest = (p.forbid ?? []).filter((r) => !whole(r, l));
   return { ...p, forbid: may ? rest : [...rest, l === 'permissions' && none ? { action: l, except: ['box'] } : { action: l }] };
 };
-const boxed = (p: KeyPolicy, none: boolean): KeyPolicy => {
-  const seen = new Set<string>();
-  const forbid = (p.forbid ?? []).map((r) => {
-    if (!whole(r, 'permissions') || (none && r.except?.includes('box'))) return r;
-    const except = [...(r.except ?? []).filter((x) => x !== 'box'), ...(none ? ['box'] : [])];
-    return { action: r.action, ...(except.length ? { except } : {}) };
-  });
-  return { ...p, forbid: forbid.filter((r) => !seen.has(text(r)) && seen.add(text(r))) };
-};
 // The words, each written out.
 const SAYS: Record<string, string> = {
   read: 'read', write: 'write', send: 'send', delete: 'delete', permissions: 'change permissions', box: 'box',
@@ -72,11 +66,6 @@ const line = (r: PolicyRule) => `${SAYS[r.action]}${r.on ? SAYS[r.on] : ''}${r.e
 const parts = (s: string) => s.replace(/\.$/, '').split(/, | and | or |: |\. |May not /).filter(Boolean).sort();
 const rowWords = (p: KeyPolicy) =>
   parts(`${p.allow ? `Allows only: ${p.allow.map(line).join(', ')}. ` : 'Keeps everything the keys above it allow. '}${p.forbid?.length ? `May not ${p.forbid.map(line).join(', ')}.` : ''}`);
-
-// The box and the mode, and what going from one to another does to lines.
-type At = { box: string; mode: string };
-const bare = (x: At) => x.box === 'none' && x.mode !== 'copy';
-const turned = (p: KeyPolicy, was: At, now: At): KeyPolicy => (bare(now) && !bare(was) ? boxed(p, true) : was.box !== '' && now.box === '' ? boxed(p, false) : p);
 
 type Fail = '' | 'agent' | 'key' | 'list' | 'gone';
 
@@ -137,33 +126,29 @@ async function walk(seed: number, editing: boolean) {
   const say = (what = '') => `${what} seed ${seed}: ${trail.join(' > ')}`;
   const { container: c } = await render(
     <AgentsDialog loadHarnesses={async () => HARNESSES} createAgent={svc.create} updateAgent={svc.update} onClose={() => (at.closed = true)}
-      edit={editing ? at.agent : undefined} keys={svc.api} loadPackages={async () => PACKAGES} readPackage={async (n) => PACKAGES.find((p) => p.package === n)!} />,
+      edit={editing ? at.agent : undefined} keys={svc.api} loadPackages={async () => [PLAIN, ...PACKAGES]} readPackage={async (n) => PACKAGES.find((p) => p.package === n) ?? PLAIN} />,
   );
   for (let i = 0; i < 4; i++) await flush();
   const q = <T extends Element>(sel: string) => c.querySelector<T>(sel);
   const view = async (v: 'switches' | 'lines') => q(`[data-view="${v}"]`) && click(q(`[data-view="${v}"]`));
 
-  // What the person did. typed: the lines of their text, null while it is none,
-  // and the box and mode it was typed under. The switches go on top of it.
+  // What the person did. typed: the lines of their text, null while it is none. The
+  // switches go on top of it.
   let given: Partial<Record<Level, boolean>> = {};
-  let typed: { lines: KeyPolicy | null; at: At } | null = null;
+  let typed: { lines: KeyPolicy | null } | null = null;
   let mode: string = editing ? at.agent.mode! : 'direct';
   let from = '';
-  let box: string = editing ? at.agent.box! : '';
-  const opened: At = { box, mode: editing ? mode : '' };
+  // It is no part of the form, and no save changes it.
+  const box = editing ? at.agent.box! : '';
   // What a save that went half through did to the key: from these lines to those.
-  type Held = { p: KeyPolicy; at: At };
-  let did: { from: Held; to: Held } | null = null;
+  let did: { from: KeyPolicy; to: KeyPolicy } | null = null;
   const same = (a: KeyPolicy, b: KeyPolicy) => JSON.stringify(exact(a)) === JSON.stringify(exact(b));
-  const startOf = (key: KeyPolicy): Held => (!did ? { p: key, at: opened } : same(key, did.to.p) ? did.from : { p: key, at: did.to.at });
+  const startOf = (key: KeyPolicy): KeyPolicy => (did && same(key, did.to) ? did.from : key);
 
   const model = (key: KeyPolicy): KeyPolicy | null => {
     if (typed && !typed.lines) return null;
-    const now = { box, mode };
     const pkg = PACKAGES.find((p) => p.package === from)?.needs?.policy;
-    const was = startOf(key);
-    let p = editing ? was.p : (pkg ?? {});
-    p = typed ? turned(typed.lines!, typed.at, now) : turned(p, was.at, now);
+    let p = typed ? typed.lines! : editing ? startOf(key) : (pkg ?? {});
     for (const l of LEVELS) if (given[l] !== undefined) p = switched(p, l, given[l], box !== '' && mode !== 'copy');
     return p;
   };
@@ -205,21 +190,15 @@ async function walk(seed: number, editing: boolean) {
 
   await check();
   for (let i = 0; i < 12 && !at.closed; i++) {
-    const step = pick(['box', 'box', 'switch', 'switch', 'switch', 'text', 'back', 'elsewhere', 'save', 'save', ...(editing ? [] : ['from', 'from'])]);
+    const step = pick(['switch', 'switch', 'switch', 'text', 'back', 'elsewhere', 'save', 'save', ...(editing ? [] : ['from', 'from'])]);
     if (step === 'from') {
-      const to = pick(['harness:claude', ...PACKAGES.map((p) => `package:${p.package}`)]);
-      if (q<HTMLElement>('[name="from"]')!.textContent === (to === 'harness:claude' ? 'Claude Code' : to.slice(8))) continue;
+      const to = pick(['claude', ...PACKAGES.map((p) => p.package)]);
+      if (q<HTMLElement>('[name="package"]')!.textContent === (to === 'claude' ? 'Claude Code' : to)) continue;
       trail.push(to);
-      await choose(c, 'from', to);
+      await choose(c, 'package', to);
       await flush();
-      from = to.startsWith('package:') ? to.slice(8) : '';
+      from = to;
       mode = PACKAGES.find((p) => p.package === from)?.spec.mode ?? 'direct';
-    } else if (step === 'box') {
-      const three = [...c.querySelectorAll('[data-box]')].map((x) => x.getAttribute('data-box')!);
-      if (!three.length && !q('[name="box"]')) continue;
-      box = three.length ? pick(three) : box === 'none' ? '' : 'none';
-      trail.push(`box ${box}`);
-      await click(q(three.length ? `[data-box="${box}"]` : '[name="box"]'));
     } else if (step === 'switch') {
       const l = pick(LEVELS);
       const b = q<HTMLButtonElement>(`[name="may-${l}"]`);
@@ -237,7 +216,7 @@ async function walk(seed: number, editing: boolean) {
       // A browser says nothing of a text put in place of the same one.
       if (el.value === value) continue;
       trail.push(`type ${value}`);
-      typed = { lines, at: { box, mode } };
+      typed = { lines };
       given = {};
       await act(async () => {
         Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(el, value);
@@ -281,7 +260,7 @@ async function walk(seed: number, editing: boolean) {
         }
       } else if (editing) {
         const wrote = at.key !== before && at.seen === at.key && at.calls[0] === 'key';
-        if (wrote) did = { from: startOf(before.policy!), to: { p: at.key.policy!, at: { box, mode } } };
+        if (wrote) did = { from: startOf(before.policy!), to: at.key.policy! };
         if (wrote && q('.key-saved')) expect(exact(at.key.policy!), say('saved')).toEqual(exact(shown()!));
       }
     }
@@ -297,7 +276,7 @@ describe('walks through the form', () => {
   // In blocks, so a failure names a short one.
   it.each(Array.from({ length: 10 }, (_, i) => i))('show, say and save the same lines, block %i', async (block) => {
     let steps = 0;
-    for (let i = 0; i < 40; i++) steps += await walk(block * 100 + i, i % 4 !== 0);
+    for (let i = 0; i < 50; i++) steps += await walk(block * 100 + i, i % 4 !== 0);
     expect(steps).toBeGreaterThan(200);
   });
 });

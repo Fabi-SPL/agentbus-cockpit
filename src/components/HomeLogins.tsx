@@ -14,17 +14,17 @@ type Props =
 // other direction only the machine's report says which homes are there.
 export const HomeLogins: React.FC<Props> = (props) => {
   const byMachine = 'agent' in props;
-  const title = byMachine ? 'Sign-ins' : 'Agent homes';
+  const title = byMachine ? 'Logins' : 'Agent homes';
   const machines = byMachine ? props.machines : undefined;
   if (!byMachine && !props.machine.logins?.length) return null;
   return (
     <InfoPart title={title}>
       {byMachine && !machines?.length ? (
-        <span className="dim">Sign-in not known{machines && ' · no machines reported'}</span>
+        <span className="dim">Login not known{machines && ' · no machines reported'}</span>
       ) : (
         <table className="grid home-logins" aria-label={title}>
           <thead>
-            <tr><th>{byMachine ? 'Machine' : 'Agent'}</th><th>Sign-in</th></tr>
+            <tr><th>{byMachine ? 'Machine' : 'Agent'}</th><th>Login</th></tr>
           </thead>
           <tbody>
             {byMachine ? machines?.map((r) => (
@@ -71,7 +71,7 @@ const Login: React.FC<{
         <>
           <div>
             Run as yourself on {where}{' '}
-            <CopyButton key={report.line} text={report.line} label={`Copy sign-in command for ${agentName || report.agent} (${harnessName(report.harness)}) on ${where}`} />
+            <CopyButton key={report.line} text={report.line} label={`Copy login command for ${agentName || report.agent} (${harnessName(report.harness)}) on ${where}`} />
           </div>
           <code className="home-line">{report.line}</code>
         </>

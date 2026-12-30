@@ -17,7 +17,7 @@ it, never above.
 **Help in every dialog follows one rule, in this order:**
 
 1. A control that is clear from itself has a short hover text on the
-   control. "Mine" or "The agent's own" is one, and so is a switch of an
+   control. "Subscription" or "API key" is one, and so is a switch of an
    agent's key. The mouse already shows a hand there.
 2. An input's placeholder is its help text.
 3. Only when those are not enough, the control's label has a hover text

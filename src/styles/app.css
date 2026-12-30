@@ -206,6 +206,9 @@ tr.ev-open > td { background: var(--bg); border-bottom: 1px solid var(--line); p
 .tb-foot .link-btn:disabled { opacity: 0.5; }
 /* A turn stopped before it started: one quiet line where it sat. */
 .tb-state { font-size: var(--fs-s); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; max-width: 65%; }
+/* A failed turn's error, cut to one line: a link to the panel, which has it
+   whole. */
+.tb-foot .link-btn.err-line { color: var(--bad); text-decoration: underline; }
 /* The service's own sentence is read whole. */
 .tb-state.whole { white-space: normal; overflow-wrap: anywhere; max-width: none; }
 .tb-stat { margin-left: auto; font-size: var(--fs-s); color: var(--ink3); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -361,9 +364,10 @@ tr.ev-open > td { background: var(--bg); border-bottom: 1px solid var(--line); p
 .nd-seg button:disabled { color: var(--ink3); opacity: 0.55; }
 /* A secret's field, and a new key's value to copy. */
 .cs-code { font-family: var(--mono); font-size: 0.875rem; letter-spacing: 0.04em; color: var(--ink); }
-.cs-input { display: flex; gap: 0.375rem; }
+.cs-input { display: flex; align-items: stretch; gap: 0.375rem; }
 .cs-input input { flex: 1; min-width: 0; }
 .cs-input input:disabled { opacity: 0.6; }
+.cs-input .btn { height: auto; min-height: 2.25rem; }
 .nd-link { padding: 0; font-size: inherit; }
 /* A new API key (ApiKeys.tsx): its value wraps inside the dialog; its rules are code. */
 .key-value { overflow-wrap: anywhere; }
@@ -592,6 +596,9 @@ tr.ev-open > td { background: var(--bg); border-bottom: 1px solid var(--line); p
 .tcard .tdiff .more { color: var(--ink3); background: var(--code-bg); }
 .tcard .tscript { margin: 0.25rem 0 0.125rem 3.875rem; font-size: var(--fs-s); background: var(--code-bg); border: 1px solid var(--line); border-radius: 0.5rem; padding: 0.375rem 0.625rem; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink2); }
 .tcard .why { margin: 0.125rem 0 0 3.875rem; font-family: var(--mono); font-size: var(--fs-s); color: var(--bad); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* It opens its turn, which has it whole. With none to open it wraps here. */
+.tcard .why.err-line { display: block; max-width: calc(100% - 3.875rem); text-decoration: underline; }
+.tcard .why.whole { white-space: normal; overflow-wrap: anywhere; }
 /* A refused path is read whole, so it wraps where the line above is cut. */
 .refused { font-family: var(--mono); font-size: var(--fs-s); overflow-wrap: anywhere; }
 .refused code { font-size: inherit; }
@@ -637,15 +644,24 @@ tr.ev-open > td { background: var(--bg); border-bottom: 1px solid var(--line); p
 .c-acts { display: flex; align-items: center; gap: 0.625rem; flex: none; margin-left: auto; }
 .c-export { border: 0; background: transparent; padding: 0; font: inherit; font-size: var(--fs-xs); color: var(--ink3); }
 .c-export:disabled { text-decoration: none; }
-.c-act-error { font-size: var(--fs-xs); color: var(--bad); max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .c-rename:hover { background: var(--row-hover); color: var(--ink); }
 .title-edit { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .title-edit input { width: 100%; box-sizing: border-box; font: inherit; color: var(--ink); padding: 0.125rem 0.375rem; border: 1px solid var(--line2); border-radius: 0.375rem; background: var(--panel); }
 .title-edit .form-error { font-size: var(--fs-s); font-weight: 400; white-space: normal; }
-/* The header is one line high: its refusal floats under the box. */
+/* The header is one line high: what Export or Archive was refused with floats
+   under it, whole, as the title's own refusal does. */
+#c-head { position: relative; }
+.c-act-note { position: absolute; top: calc(100% + 0.25rem); right: 1.5rem; z-index: 20; display: flex; align-items: center; gap: 0.625rem; box-sizing: border-box; max-width: min(32rem, calc(100% - 3rem)); background: var(--panel); border: 1px solid var(--line2); border-radius: 0.625rem; padding: 0.25rem 0.625rem 0.25rem 0.25rem; box-shadow: 0 2px 8px var(--shadow); }
+.c-act-note .c-act-error { flex: 1; min-width: 0; }
+.c-act-note .c-act-dismiss { flex: none; font-size: var(--fs-s); }
 #c-head .c-title-input { position: relative; }
 #c-head .c-title-input input { font-size: 1rem; font-weight: 650; }
 #c-head .c-title-input .form-error { position: absolute; top: calc(100% + 0.25rem); left: 0; right: 0; z-index: 20; background: var(--panel); border: 1px solid var(--line2); border-radius: 0.375rem; padding: 0.25rem 0.5rem; box-shadow: 0 2px 8px var(--shadow); }
+
+/* A failed turn's whole error in the panel: it wraps, a command in it too. */
+.turn-err { margin-bottom: 0.75rem; }
+.turn-err .form-error { white-space: pre-wrap; }
+.turn-err .term { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 0; }
 
 /* What AgentBus added to a turn, and the request blocks that hold it. */
 .ctx-tag.ab { background: var(--amber-bg); color: var(--amber); }
@@ -864,19 +880,12 @@ tr.ev-open > td { background: var(--bg); border-bottom: 1px solid var(--line); p
 .nd-field > .under { display: flex; flex-direction: column; gap: 0.1875rem; margin-top: 0.4375rem; }
 .nd-field > .under > span:first-child { font-size: var(--fs-m); font-weight: 600; color: var(--ink); }
 .agent-new .nd-field > :is(.form-warn, .form-error, .sign-in-fault) { margin-top: 0.3125rem; }
-.agent-new .cs-input .btn { min-height: 2.25rem; }
 .ctl-menu > .menu-none { display: block; padding: 0.375rem 0.625rem; font-size: var(--fs-m); color: var(--ink3); }
 /* What its key may: a line for each switch. The label's row keeps its height when
    the choice beside it goes. */
 .agent-key > .ad-role-row { min-height: 2rem; }
 .may-list { display: flex; flex-direction: column; gap: 0.375rem; margin-top: 0.25rem; }
 .may-row { display: flex; align-items: center; min-height: 1.5rem; flex-wrap: wrap; }
-.nd-field > .box-row { margin-top: 0.4375rem; }
-/* Setup: three choices under one name, each with its own small name beside it. */
-.ad-setup > .under { flex-direction: row; align-items: center; gap: 0.5rem; }
-.ad-setup > .under > span:first-child { flex: none; width: 3rem; font-size: var(--fs-s); font-weight: 400; color: var(--ink2); }
-.ad-setup > .under > .ad-fixed { font-size: var(--fs-s); color: var(--ink2); }
-.ad-setup > .under > .nd-seg { align-self: center; }
 .may-row .key-except { flex: 1 0 100%; padding-left: 2.3rem; font-size: var(--fs-xs); color: var(--ink3); }
 .new-dialog .nd-field > .key-also { margin-top: 0.375rem; }
 /* Their fields scroll between the title and the buttons, which stay in view.
@@ -1276,7 +1285,6 @@ input:not([type="checkbox"]):not([type="radio"]):focus-visible, textarea:focus-v
 #c-head .c-crumb { flex: 0 100000000 auto; min-width: 1.5rem; }
 #c-head > .origin-link { flex: 0 100000000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #c-head .colhead-title { flex: 1 100000000 8rem; min-width: 3rem; max-width: max-content; }
-#c-head .c-act-error { flex: 0 1 auto; min-width: 0; max-width: 8rem; }
 #c-head .c-acts { flex: none; min-width: 0; }
 #c-head .c-acts > .c-export, #c-head .c-acts > .c-archive, #c-head .c-acts > .c-export-cancel { flex: none; white-space: nowrap; }
 
@@ -1475,4 +1483,4 @@ button.row-name:focus-visible { outline: none; }
 /* A long text folded, with its copy button. */
 .auto-fold > summary { width: fit-content; font-size: var(--fs-s); color: var(--ink3); }
 .auto-fold > .ctx-text { max-height: 24rem; }
-.auto-new textarea[name="file"] { font-family: var(--mono); font-size: var(--fs-xs); }
+.agent-form textarea[name="file"] { font-family: var(--mono); font-size: var(--fs-xs); }

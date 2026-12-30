@@ -75,7 +75,8 @@ enforces it.
   into a link to that key on the API keys page.
 - **One Save and Reset.** Every page that edits something uses the shared `SaveReset` from
   `Controls.tsx`. The labels are exactly "Save" and "Reset". Reset shows only while there are
-  unsaved changes, and puts back what is stored.
+  unsaved changes, and puts back what is stored. A secret's field (`SecretField`) has Save and
+  Cancel instead: what is stored is never shown.
 - **One place per kind.** Agents, automations, API keys, models, tokens, integrations, packages, tools and
   machines each
   have their own address (`PAGE_PATHS` in `src/page.ts`; the code calls a tool an "app"). Related

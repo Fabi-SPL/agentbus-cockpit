@@ -9,8 +9,6 @@
 // to the one dialog that shows it: never kept, never logged, and never in an
 // error's words.
 
-import type { AgentBox, WorkspaceMode } from '../types';
-
 // One line: an action (a level, or one action such as startTurn or use), the
 // object it is on (Type::name; * and ** are patterns), and what it skips.
 export interface PolicyRule {
@@ -284,7 +282,7 @@ const levelLines = (p: KeyPolicy, action: Narrow) => (p.forbid ?? []).filter((r)
 export const mayDo = (p: KeyPolicy, action: Narrow): boolean => levelLines(p, action).length === 0;
 
 // What a level that is off still allows, in words: what each of its lines
-// skips. The box has its own switch.
+// skips. The box is no part of it: an agent's page says what it has.
 export const offExcept = (p: KeyPolicy, action: Narrow): string => {
   const [first, ...more] = levelLines(p, action).map(skips);
   return (first ?? []).filter((x) => !isBox(x) && more.every((m) => m.includes(x))).map(skipWords).join(', ');
@@ -313,19 +311,6 @@ export function withMay(p: KeyPolicy, action: Narrow, may: boolean, noBox: boole
   return withForbid(p, others);
 }
 
-// p for an agent that starts, or stops, running with no box. A forbid on
-// permissions that does not skip box refuses each such turn. Lines that come out
-// the same are one.
-export function withNoBox(p: KeyPolicy, noBox: boolean): KeyPolicy {
-  if (!Array.isArray(p.forbid)) return p;
-  const forbid = p.forbid.map((r) => {
-    if (!onAnything(r, 'permissions') || skips(r).some(isBox) === noBox) return r;
-    const rest = noBox ? [...skips(r), 'box'] : skips(r).filter((x) => !isBox(x));
-    return rest.length ? { action: r.action, except: rest } : { action: r.action };
-  });
-  return { ...p, forbid: forbid.filter((r, i) => forbid.findIndex((x) => lineText(x) === lineText(r)) === i) };
-}
-
 const lineText = (r: unknown): string =>
   isObject(r) ? JSON.stringify(Object.keys(r).filter((k) => !(k === 'except' && Array.isArray(r.except) && !r.except.length)).sort().map((k) => [k, r[k]])) : JSON.stringify(r);
 const holds = (lines: PolicyRule[], r: PolicyRule) => lines.some((x) => lineText(x) === lineText(r));
@@ -336,27 +321,11 @@ const sameLines = (a: unknown, b: unknown): boolean =>
 // allow [] differ; forbid absent and forbid [] do not.
 export const samePolicy = (a: KeyPolicy, b: KeyPolicy) => sameLines(a.allow, b.allow) && sameLines(a.forbid ?? [], b.forbid ?? []);
 
-// What an agent asks for of the box, and its mode: what the box does to its lines.
-export interface BoxAt {
-  box: AgentBox;
-  mode: WorkspaceMode | '';
-}
-
-// Whether its turns run with no box: a copy keeps the box.
-export const boxless = (at: BoxAt) => at.box === 'none' && at.mode !== 'copy';
-
-// What a change of the box does to lines that were right for was: true, a line on
-// permissions skips the box; false, none does; undefined, nothing. Off counts once
-// its turns have no box, and On once it asks for none, never by the mode alone.
-export const boxChange = (was: BoxAt, now: BoxAt): boolean | undefined =>
-  boxless(now) && !boxless(was) ? true : was.box && !now.box ? false : undefined;
-
 // What a person did to a key's lines in a form, not saved yet, and never the
 // lines that came of it: the text they typed, as typed, with the lines it was typed
-// over and the box it was typed under; and the switches they set since, each with
-// whether it may.
+// over; and the switches they set since, each with whether it may.
 export interface SetLines {
-  typed?: { text: string; over: KeyPolicy; at: BoxAt };
+  typed?: { text: string; over: KeyPolicy };
   may: Partial<Record<Narrow, boolean>>;
 }
 export const NOTHING_SET: SetLines = { may: {} };
@@ -365,40 +334,26 @@ export const anySet = (s: SetLines) => !!s.typed || Object.keys(s.may).length > 
 export type FormLines = {
   // The lines as text, as typed or as they are now.
   text: string;
-  // The lines without what the person set, but for the box.
+  // The lines without what the person set.
   under: KeyPolicy;
   // They typed the lines, and what is under them has changed since.
   moved: boolean;
 } & ({ policy: KeyPolicy } | { why: string });
 
-// Lines, and the box they are right for.
-export interface LinesAt {
-  policy: KeyPolicy;
-  at: BoxAt;
-}
-
 // The lines of a form now, worked out each time from what was there (base) and what
-// the person chose: the typed text, else base; then the box's change since; then the
-// switches. With no change since it was typed, a text is the same to the letter.
-export function linesNow(set: SetLines, base: LinesAt, now: BoxAt): FormLines {
-  const boxed = (p: KeyPolicy, was: BoxAt) => {
-    const to = boxChange(was, now);
-    return to === undefined ? p : withNoBox(p, to);
-  };
+// the person chose: the typed text, else base; then the switches. With no switch set
+// since it was typed, a text is the same to the letter. noBox is withMay's.
+export function linesNow(set: SetLines, base: KeyPolicy, noBox: boolean): FormLines {
   const { typed } = set;
-  const under = boxed(base.policy, base.at);
-  const moved = !!typed && !samePolicy(typed.over, base.policy);
-  const read = typed ? writtenPolicy(typed.text) : base;
-  if (typed && 'why' in read) return { text: typed.text, under, moved, why: read.why };
-  const from = (read as { policy: KeyPolicy }).policy;
-  const policy = NARROWS.reduce(
-    (p, { action }) => {
-      const may = set.may[action];
-      return may === undefined ? p : withMay(p, action, may, now.box !== '' && now.mode !== 'copy');
-    },
-    boxed(from, typed?.at ?? base.at),
-  );
-  return { text: typed && samePolicy(policy, from) ? typed.text : policyText(policy), under, moved, policy };
+  const moved = !!typed && !samePolicy(typed.over, base);
+  const read = typed ? writtenPolicy(typed.text) : { policy: base };
+  if ('why' in read) return { text: typed!.text, under: base, moved, why: read.why };
+  const from = read.policy;
+  const policy = NARROWS.reduce((p, { action }) => {
+    const may = set.may[action];
+    return may === undefined ? p : withMay(p, action, may, noBox);
+  }, from);
+  return { text: typed && samePolicy(policy, from) ? typed.text : policyText(policy), under: base, moved, policy };
 }
 
 // Whether a key's own lines leave it every session to read. A line of a shape

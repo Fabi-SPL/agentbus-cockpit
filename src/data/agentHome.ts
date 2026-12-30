@@ -1,26 +1,26 @@
-// An agent's home (0.7.1): whose setup its turns use. person is the
-// person's own, the default; agent is a home of the agent's own. It is set
-// when the agent is made and fixed after: a PUT that changes it gets 400.
-//
-// Every API name this uses is here, so a rename is one edit.
-import { AgentHome, RunnerHomeLogin, RunnerInfo, SavedAgent } from '../types';
-
-export const AGENT_HOME_API = {
-  // POST /api/v0/agents: the field. GET /api/v0/agents returns it.
-  field: 'home',
-} as const;
-
-// Each home's name on screen.
-export const HOME_WORD: Record<AgentHome, string> = { person: 'Mine', agent: "The agent's own" };
-
-// A new agent's home.
-export const DEFAULT_AGENT_HOME: AgentHome = 'person';
+// An agent's home (0.7.1): whose setup its turns use. person is the person's own;
+// agent is a home of the agent's own. AgentBus decides it when the agent is made,
+// and it stays. The cockpit only reads it.
+import { AgentFields, AgentHome, AgentLogin, RunnerHomeLogin, RunnerInfo, SavedAgent } from '../types';
 
 // The home a saved agent has. An agent from a service without the field,
 // or with a value this build does not know, reads as the person's.
-export function agentHome(a: SavedAgent | undefined): AgentHome {
-  const h = (a as Record<string, unknown> | undefined)?.[AGENT_HOME_API.field];
-  return h === 'agent' ? 'agent' : 'person';
+export const agentHome = (a: Pick<SavedAgent, 'home'> | undefined): AgentHome => (a?.home === 'agent' ? 'agent' : 'person');
+
+// Which login the turns of a saved agent use: the tool's own on the machine, one kept
+// in the agent's home there, or none, for an agent on a key. login says it for one made
+// from 0.7.8 on. One saved before has no login, and its home says it.
+export function loginOfAgent(a: Pick<SavedAgent, 'access' | 'home' | 'login'>): AgentLogin {
+  if (a.access !== 'subscription') return 'none';
+  return a.login ?? (agentHome(a) === 'agent' ? 'home' : 'machine');
+}
+
+// The same for what a form holds, before it is saved. AgentBus sets login from the
+// harness and the access as it makes an agent, and again when an edit changes either:
+// Claude Code keeps to the machine's login, any other tool has one in the agent's home.
+export function loginToBe(f: Pick<AgentFields, 'harness' | 'access'>, edit?: SavedAgent): AgentLogin {
+  if (edit && (!edit.login || (edit.harness === f.harness && edit.access === f.access))) return loginOfAgent({ ...edit, access: f.access });
+  return loginOfAgent({ access: f.access, login: f.harness === 'claude' ? 'machine' : 'home' });
 }
 
 // One home may have been used with more than one tool. A missing probe

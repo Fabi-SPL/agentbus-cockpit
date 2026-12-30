@@ -11,28 +11,20 @@ export const PRODUCT = 'AgentBus';
 // from itself, else in the placeholder, else on hover over the label. A group's
 // whole text is its description for a screen reader, whichever of them shows it.
 export const AGENT_HELP = {
-  from: 'A harness is the tool that runs the agent. A package is a ready agent: it fills the fields below, and you can still change them.',
   harness: 'The tool that runs the agent.',
   name: 'What the agent is called.',
-  nameFrom: 'It follows From until you type one.',
+  nameFrom: "It is the package's until you type one.",
   access: "How it reaches its model: the tool's own subscription, or a key that is billed by use.",
   model: 'Pick one, or type a model id. Left empty, the harness uses its own default.',
   modelOf: 'Harness default leaves the choice to the harness.',
-  box: 'The box keeps its commands inside your folder. Turn this off only when a tool it needs cannot run in the box.',
   boxes: {
-    '': 'The box keeps its commands inside the folder it works in.',
     none: 'Its commands can write beyond your folder.',
     asker: 'It has the box only when the agent that asks it has one.',
   },
-  home: 'Whose setup its turns use: yours, or a home of its own with its own sign-in. It is set when the agent is made and cannot change after.',
-  homes: { person: 'Its turns use your setup and your sign-in.', agent: 'Its turns use a home of its own, with its own sign-in.' },
-  homeFixed: 'It is set when the agent is made and cannot change after.',
 } as const;
 
 // Where a Direct agent works.
 export const IN_FOLDER = 'It works in the folder itself, so its edits land there at once.';
-// With its box off, an agent in the folder itself has none.
-export const NO_BOX = 'With no box, its commands can write outside your folder.';
 
 // One name for a list of turns: the API's "session". Never "conversation" or
 // "chat" on screen.
@@ -86,7 +78,7 @@ export function accessLabel(kind: string, label?: string): string {
 // How an access reaches the model, in a few words: on hover over the choice in
 // the agent form, and over an agent's line.
 const ACCESS_HELP: Record<string, string> = {
-  subscription: "reaches the model with the tool's own sign-in, on your plan",
+  subscription: "reaches the model with the tool's own login, on your plan",
   openrouter: 'reaches the model with your OpenRouter key, billed by use',
   api: "reaches the model with its vendor's API key, billed by use",
 };
@@ -107,7 +99,6 @@ export const STATE = {
   starting: 'starting',
   finishing: 'finishing',
   stopping: 'stopping…',
-  delivered: 'delivered',
   waiting: 'waiting',
   online: 'online',
   offline: 'offline',

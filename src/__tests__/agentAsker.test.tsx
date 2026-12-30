@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
 // An agent the upgrade to 0.7.6 made: no mode (it works in its workspace's) and
 // box asker (it runs in the box when whoever asks it does). The
-// line says both in words, the form asks for the box alone, and a save never sends
-// the mode.
+// line says both in words, the form offers neither, and a save never sends them.
 import { act } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AgentsColumn, AgentsPage } from '../components/AgentsColumn';
@@ -15,8 +14,6 @@ const HARNESSES = [{ name: 'codex', label: 'Codex', found: true, access: [{ kind
 const ROOT: ApiKey = { id: 'key_00000000000000aa', name: 'first key', policy: {}, version: 1, inherits: [] };
 const ID = 'key_00000000000000dd';
 const UPGRADED = { id: 'codex', name: 'codex (general)', harness: 'codex', access: 'subscription', mode: '', box: 'asker', key_id: ID } as SavedAgent;
-const COPY = [{ action: 'permissions' }, { action: 'applyWorkspace' }];
-const MODES = ['', 'direct', 'copy'] as const;
 
 afterEach(() => unmountAll());
 
@@ -49,8 +46,6 @@ async function form(edit: Partial<SavedAgent> = {}, policy: KeyPolicy | undefine
   return at;
 }
 const q = <T extends HTMLElement>(sel: string) => document.querySelector<T>(sel);
-const picked = (label: string) => q(`[role="radiogroup"][aria-label="${label}"] [aria-checked="true"]`)?.textContent;
-const choices = (label: string) => [...document.querySelectorAll(`[role="radiogroup"][aria-label="${label}"] button`)].map((b) => b.textContent);
 const describeIt = (text: string) =>
   act(async () => {
     const el = q<HTMLTextAreaElement>('[name="description"]')!;
@@ -81,67 +76,6 @@ describe('an edit of the description alone', () => {
     expect([at.agent.mode, at.agent.box]).toEqual(['mode' in edit ? edit.mode : '', 'box' in edit ? edit.box : 'asker']);
     expect(at.closed).toBe(true);
   });
-});
-
-describe('the form', () => {
-  it.each(MODES)('says the box in words, as a choice, only for an agent whose box is its asker\'s, and no mode: "%s"', async (mode) => {
-    await form({ mode });
-    expect(q('[aria-label="Mode"]')).toBeNull();
-    expect(picked('Box')).toBe('As whoever asks it');
-    expect(choices('Box')).toEqual(['As whoever asks it', 'On', 'Off']);
-    expect(q('.box-warn')).toBeNull();
-    unmountAll();
-    await form({ mode: 'direct', box: undefined });
-    expect(q('[aria-label="Box"]')).toBeNull();
-    expect(q('[name="box"]')!.getAttribute('aria-checked')).toBe('true');
-  });
-
-  it('a change put back is none', async () => {
-    const at = await form({}, { forbid: [{ action: 'permissions', except: ['box'] }] });
-    for (const sel of ['[data-box="none"]', '[data-box=""]', '[data-box="asker"]']) await click(q(sel));
-    await save();
-    expect(at.puts[0]).not.toHaveProperty('mode');
-    expect(at.puts[0]).not.toHaveProperty('box');
-    expect(at.lines).toEqual([]);
-  });
-});
-
-describe('a change of the box', () => {
-  it('to none sends it alone, and its permissions line skips the box', async () => {
-    const at = await form({ mode: 'direct' }, { forbid: [{ action: 'permissions' }] });
-    await click(q('[data-box="none"]'));
-    expect(q('.box-warn')).not.toBeNull();
-    await save();
-    expect(at.puts).toEqual([expect.objectContaining({ box: 'none' })]);
-    expect(at.puts[0]).not.toHaveProperty('mode');
-    expect(at.lines).toEqual([{ forbid: [{ action: 'permissions', except: ['box'] }] }]);
-  });
-
-  it('to on sends it alone', async () => {
-    const at = await form({}, { forbid: [{ action: 'permissions', except: ['box'] }] });
-    await click(q('[data-box=""]'));
-    await save();
-    expect(at.puts[0].box).toBe('');
-    expect(at.puts[0]).not.toHaveProperty('mode');
-    expect(at.lines).toEqual([{ forbid: [{ action: 'permissions' }] }]);
-  });
-
-});
-
-it('a Copy agent that asks for no box can take that back, and no other has the switch', async () => {
-  await form({ mode: 'copy', box: undefined });
-  expect(q('[name="box"], [data-box]')).toBeNull();
-  unmountAll();
-  const at = await form({ mode: 'copy', box: 'none' });
-  const on = () => q('[name="box"]')!.getAttribute('aria-checked');
-  expect([on(), q('.box-warn')]).toEqual(['false', null]);
-  expect(q('.ad-setup')!.textContent).not.toContain('In a copy');
-  // It stays in place once it is on, so a press can be put back.
-  await click(q('[name="box"]'));
-  expect(on()).toBe('true');
-  await save();
-  expect(at.puts[0].box).toBe('');
-  expect(at.puts[0]).not.toHaveProperty('mode');
 });
 
 it('Change permissions switched off leaves the box out, so a turn with none still starts', async () => {
@@ -175,9 +109,26 @@ it('the Agents page gives the box its own line in the Mode column', async () => 
   expect(none.container.querySelector('[data-col="Mode"] span')!.innerHTML).toBe('Follows the workspace,<br>no box');
 });
 
+it("an agent's page says in one plain line what it has that a new one does not get", async () => {
+  const setup = async (a: Partial<SavedAgent>) => {
+    window.history.replaceState(null, '', '/agents#codex');
+    const { container } = await render(<AgentsPage agents={[{ ...UPGRADED, ...a } as SavedAgent]} foot={{ nav: {} } as never} />);
+    const pane = container.querySelector('.info-panel')!;
+    expect(pane.querySelector('input, select, [role="switch"], [role="radio"]')).toBeNull();
+    const said = [...pane.querySelectorAll('.kvs > span')].filter((x) => x.textContent === 'Setup').map((x) => x.nextElementSibling!.textContent);
+    unmountAll();
+    window.history.replaceState(null, '', '/');
+    return said;
+  };
+  expect(await setup({ mode: 'direct', home: 'person', box: undefined })).toEqual(['Uses your own setup']);
+  expect(await setup({ mode: 'direct', home: 'person', box: 'none' })).toEqual(['Uses your own setup, no box']);
+  expect(await setup({ home: 'person' })).toEqual(['Uses your own setup, box as whoever asks it']);
+  expect(await setup({ mode: 'direct', home: 'agent', box: 'none' })).toEqual(['No box']);
+  // A new one.
+  expect(await setup({ mode: 'direct', home: 'agent', box: undefined, login: 'home' })).toEqual([]);
+});
+
 // Shows the key's lines as text, types text there if given, and answers with it.
-const SKIPS = { forbid: [{ action: 'permissions', except: ['box'] }] };
-const PLAIN = { forbid: [{ action: 'permissions' }] };
 const shown = () => q<HTMLTextAreaElement>('[name="lines"]')!.value;
 const typeLines = async (text: string) => {
   await click(q('[data-view="lines"]'));
@@ -188,43 +139,7 @@ const typeLines = async (text: string) => {
   });
 };
 
-describe('lines typed, then the box pressed', () => {
-  // Spaced as no program would, so a text written anew is seen.
-  const text = (perm: string) => `{"forbid": [ ${perm},{"action":"send"} ]}`;
-  const skips = text('{"action":"permissions","except":["box"]}');
-  const plain = text('{"action":"permissions"}');
-
-  it.each([['On', '', SKIPS, skips, PLAIN], ['Off', 'none', PLAIN, plain, SKIPS]] as const)('%s and back leaves them to the letter', async (_word, box, policy, typed, there) => {
-    const at = await form({}, policy as unknown as KeyPolicy);
-    await typeLines(typed);
-    await click(q(`[data-box="${box}"]`));
-    expect(JSON.parse(shown())).toEqual({ forbid: [...there.forbid, { action: 'send' }] });
-    await click(q('[data-box="asker"]'));
-    expect(shown()).toBe(typed);
-    await save();
-    expect(at.puts[0]).not.toHaveProperty('box');
-    expect(at.lines).toEqual([JSON.parse(typed)]);
-  });
-
-  it('Off in Copy changes none of them', async () => {
-    const at = await form({ mode: 'copy' }, PLAIN);
-    await typeLines(plain);
-    await click(q('[data-box="none"]'));
-    expect(shown()).toBe(plain);
-    await save();
-    expect(at.puts[0].box).toBe('none');
-    expect(at.lines).toEqual([JSON.parse(plain)]);
-  });
-
-  it('typing again starts from what is shown', async () => {
-    const at = await form({}, PLAIN);
-    await typeLines(plain);
-    await click(q('[data-box="none"]'));
-    await typeLines(shown().replace('send', 'delete'));
-    await save();
-    expect(at.lines).toEqual([{ forbid: [...SKIPS.forbid, { action: 'delete' }] }]);
-  });
-
+describe('lines typed', () => {
   it('a switch goes on top of them, and off it they are as typed', async () => {
     await form({}, {});
     await typeLines('{ "forbid": [] }');
@@ -239,90 +154,9 @@ describe('lines typed, then the box pressed', () => {
   });
 });
 
-describe('a save that went half through', () => {
-  it.each([['On', '', SKIPS, PLAIN], ['Off', 'none', PLAIN, SKIPS]] as const)('its key saved with the box %s: put back, the key is as it was', async (_word, box, policy, there) => {
-    const at = await form({}, policy as unknown as KeyPolicy, 0, 1);
-    await click(q(`[data-box="${box}"]`));
-    await save();
-    expect([at.lines, at.closed]).toEqual([[there], false]);
-    await click(q('[data-box="asker"]'));
-    await save();
-    expect(at.closed).toBe(true);
-    expect(at.puts[0]).not.toHaveProperty('box');
-    expect(at.key.policy).toEqual(policy);
-  });
-
-});
-
-describe('a key that cannot be read', () => {
-  it.each(['', 'none'])('a change of the box to "%s" says so and saves nothing', async (box) => {
-    const at = await form({}, PLAIN, 0, 0, true);
-    await click(q(`[data-box="${box}"]`));
-    await save();
-    expect([at.puts, at.closed]).toEqual([[], false]);
-    expect(q('.nd-foot .form-error')!.textContent).toContain('no answer');
-  });
-
-  it('whose lines cannot be read either; a change of the description alone still saves', async () => {
-    const at = await form({ mode: 'direct', box: 'none' });
-    unmountAll();
-    const none = await form({ mode: 'direct', box: 'none' }, null as never);
-    await click(q('[name="box"]'));
-    await save();
-    expect([none.puts, at.puts]).toEqual([[], []]);
-    expect(q('.nd-foot .form-error')!.textContent).toBe('Its lines cannot be read, so it allows nothing.');
-    await click(q('[name="box"]'));
-    await describeIt('New words');
-    await save();
-    expect(none.puts).toHaveLength(1);
-  });
-});
-
-it('each choice of the box says its own, in one sentence', async () => {
-  await form();
-  const titles = [...document.querySelectorAll<HTMLElement>('[data-box]')].map((b) => b.title);
-  expect(titles).toEqual([
-    'It has the box only when the agent that asks it has one.',
-    'The box keeps its commands inside the folder it works in.',
-    'Its commands can write beyond your folder.',
-  ]);
-  const said = q('[aria-label="Box"]')!.getAttribute('aria-description')!;
-  expect(said.startsWith('On: The box keeps')).toBe(true);
-  for (const t of titles) expect(said.split(t)).toHaveLength(2);
-});
-
-describe('every order of presses ends where it began', () => {
-  const PRESSES = ['[data-box="asker"]', '[data-box=""]', '[data-box="none"]', '[data-view="switches"]', '[data-view="lines"]'];
-  const orders = (n: number): string[][] => (n === 0 ? [[]] : orders(n - 1).flatMap((o) => PRESSES.map((p) => [...o, p])));
-  const back = async () => {
-    for (const sel of ['[data-box="asker"]', '[data-view="lines"]']) await click(q(sel));
-  };
-  const KEYS: [string, KeyPolicy, string?][] = [
-    ['a plain line', PLAIN],
-    ['a line that skips the box', SKIPS],
-    ['both, and more', { forbid: [...SKIPS.forbid, ...COPY, { action: 'permissions', except: ['createAgent', 'box'] }] }],
-    ['a plain line, typed', PLAIN, '{"forbid":[ {"action":"permissions"} ]}'],
-    ['a line that skips the box, typed', SKIPS, '{"forbid":[ {"action":"permissions","except":["box"]} ]}'],
-  ];
-
-  // Two presses reach every state of the form; with a typed text, three. Each test
-  // walks the orders that begin alike, on a form of its own.
-  const WALKS = MODES.flatMap((mode) => KEYS.flatMap(([what, policy, typed]) => orders(typed ? 2 : 1).map((first) => ({ mode, what, policy, typed, first }))));
-  it.each(WALKS)('and nothing is sent: mode "$mode", $what, from $first', async ({ mode, policy, typed, first }) => {
-    const at = await form({ mode }, policy);
-    await click(q('[data-view="lines"]'));
-    if (typed) await typeLines(typed);
-    const before = shown();
-    for (const order of orders(1).map((last) => [...first, ...last])) {
-      for (const sel of order) await click(q(sel));
-      await back();
-      if (shown() !== before) expect(shown(), order.join(' ')).toBe(before);
-    }
-    expect(picked('Box')).toBe('As whoever asks it');
-    await save();
-    expect(at.lines).toEqual([]);
-    expect(at.puts).toHaveLength(1);
-    expect(at.puts[0]).not.toHaveProperty('mode');
-    expect(at.puts[0]).not.toHaveProperty('box');
-  });
+it('lines that cannot be read: a change of the description alone still saves', async () => {
+  const at = await form({ mode: 'direct', box: 'none' }, null as never);
+  await describeIt('New words');
+  await save();
+  expect(at.puts).toHaveLength(1);
 });

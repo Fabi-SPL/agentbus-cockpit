@@ -5,7 +5,7 @@ import type { MessageState, Sent } from './data/steer';
 import type { AutomationsApi } from './data/automations';
 import type { IntegrationsApi, SavedFor } from './data/integrations';
 import type { ApiKey, CostRow, KeyMade, KeyPolicy, KeyRequest, KeySignIn, MadeKey } from './data/apiKeys';
-import type { AgentCreate, AgentPackage, CatalogPackage, MadeFrom, PackageSummary } from './data/packages';
+import type { AgentCreate, AgentPackage, CatalogPackage, MadeFrom, PackageChecked, PackageSummary } from './data/packages';
 export interface Usage {
   input_tokens: number;
   output_tokens: number;
@@ -152,6 +152,8 @@ export interface Turn {
   // Why the turn failed, or why a continue was dropped, in the service's own
   // words, when it says.
   error?: string;
+  // The last lines its agent wrote to stderr, when it exited with an error.
+  errorTail?: string;
   // A turn of the shell agent (a "!" line), once it ended: its exit code,
   // how many bytes it wrote (from the list), and the end of what it wrote
   // (from the single turn, getTurnText, as the prompt is).
@@ -288,6 +290,9 @@ export interface SessionSummary {
   // True when the service can take a next message for this session
   // (POST /api/v0/turns with session).
   resumable?: boolean;
+  // Why the session takes no more turns, in the service's words, those a message
+  // to it is refused with. Absent while it does, and before 0.7.8.
+  why?: string;
   // Whether the key the cockpit is signed in with started the session, as the
   // service works it out. Absent in the recorded files, which know no keys.
   mine?: boolean;
@@ -490,21 +495,14 @@ export interface AgentFields {
   // Where its edits land: direct or copy (0.6.15, data/agentMode.ts).
   // POST /api/v0/agents requires it. On PUT, absent keeps the stored one.
   mode?: WorkspaceMode;
-  // none: it asks to run with no box where its edits land in the folder. Its
-  // key decides, as each turn starts. asker (0.7.6): in the box when whoever asks
-  // it is, and as none when they are not. '' on PUT takes the ask back, and
-  // absent keeps the stored one; absent on POST, its turns run in the box.
-  box?: AgentBox;
-  // Whose setup its turns use (0.7.1, data/agentHome.ts): person, the
-  // person's own (the default), or agent, a home of its own. Sent on POST
-  // only: a PUT that changes it gets 400.
-  home?: AgentHome;
 }
-
-export type AgentBox = 'none' | 'asker' | '';
 
 // An agent's home: the person's own setup, or the agent's own.
 export type AgentHome = 'person' | 'agent';
+
+// Which login its turns use: the tool's own on the machine, one kept in the
+// agent's home there, or none, on a key.
+export type AgentLogin = 'machine' | 'home' | 'none';
 
 // A saved agent, from GET /api/v0/agents. A turn names it by id.
 export interface SavedAgent extends Omit<AgentFields, 'mode'> {
@@ -512,10 +510,19 @@ export interface SavedAgent extends Omit<AgentFields, 'mode'> {
   // modes: it works in its workspace's mode.
   mode?: WorkspaceMode | '';
   id: string;
+  // Whether it asks to run with no box, or (asker, 0.7.6) with the box of whoever
+  // asks it. Read-only here, as home and login are: AgentBus decides all three, and
+  // a PUT that leaves out box and home keeps what the agent has.
+  box?: 'none' | 'asker' | '';
+  // Whose setup its turns use (0.7.1, data/agentHome.ts): person, the
+  // person's own, or agent, a home of its own.
+  home?: AgentHome;
+  // Absent on an agent whose home is the person's, or saved before 0.7.8.
+  login?: AgentLogin;
   created?: string;
   updated?: string;
   // The package it was made from, once, read-only (DESIGN_packages 6.2).
-  // Absent on an agent made without one.
+  // Absent on an agent made before each came from one.
   from?: MadeFrom;
   // Its own key, made with it (0.7.3): GET /api/v0/keys lists it.
   key_id?: string;
@@ -585,6 +592,8 @@ export interface QueuedTurn {
   ended: boolean;
   failed: boolean;
   why?: string;
+  // The seq of its turn.started, once it started: its place in the record.
+  startedSeq?: number;
 }
 
 // GET /api/v0/turns/<turn>/calls/<exchange>: what one model call sent, split into
@@ -885,6 +894,8 @@ export interface DataSource {
   // GET /api/v0/packages/agent/{name}: one.
   listAgentPackages?(): Promise<PackageSummary[]>;
   getAgentPackage?(name: string): Promise<AgentPackage>;
+  // POST /api/v0/packages/check: a package file of the person's own.
+  checkAgentPackage?(file: string): Promise<PackageChecked>;
   // GET /api/v0/packages: every package Add can make, with what it needs.
   listPackages?(): Promise<CatalogPackage[]>;
   // GET /api/v0/packages/{kind}/{name}: its whole description, for the info
@@ -949,6 +960,10 @@ export interface DataSource {
   // from before AgentBus 0.5, oldest first, each as a ShellRun in the state
   // that event says. Rejects with an Error in the API's own words.
   getCommands?(sessionId: string): Promise<ShellRun[]>;
+  // The session's context.added events, oldest first: what its turns were given
+  // while they worked, read without each turn's other events. from: a stored
+  // seq, to read from it on; before: one to stop at. Absent: all of them.
+  getNotes?(sessionId: string, range?: { store?: string; from?: number; before?: number }): Promise<CockpitEvent[]>;
   // A source that can name sessions has this: a new title for one. Rejects
   // with an Error in the API's own words.
   renameSession?(sessionId: string, title: string): Promise<void>;

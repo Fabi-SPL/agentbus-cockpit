@@ -10,7 +10,7 @@ import { LiveDataSource } from '../data/LiveDataSource';
 import { SETTLE_MS } from '../data/listEvents';
 import { nextStep } from '../data/nextStep';
 import { RunnerHomeLogin, RunnerInfo, SavedAgent } from '../types';
-import { click, ev, flush, liveReplay, MachinesView, render, unmountAll } from './helpers';
+import { choose, click, ev, flush, liveReplay, MachinesView, packagesFor, render, unmountAll } from './helpers';
 
 const agent: SavedAgent = { id: 'a1', name: 'Helper', harness: 'codex', home: 'agent', access: 'subscription' };
 const other: SavedAgent = { ...agent, id: 'a2', name: 'Writer' };
@@ -37,7 +37,7 @@ function clipboard() {
 
 async function copyCommand(who: string) {
   const button = rows()[0].querySelector('button.copy');
-  const label = `Copy sign-in command for ${who} (Codex) on mac`;
+  const label = `Copy login command for ${who} (Codex) on mac`;
   expect(button?.getAttribute('aria-label')).toBe(label);
   expect(button?.getAttribute('title')).toBe(label);
   await click(button);
@@ -46,7 +46,7 @@ async function copyCommand(who: string) {
 
 function expectPersonalPlan(container: HTMLElement) {
   const row = container.querySelector('.row.agent[data-agent="a2"]');
-  expect(row?.querySelector('[data-state="needs"]')?.getAttribute('aria-label')).toBe('Codex is not signed in on mac');
+  expect(row?.querySelector('[data-state="needs"]')?.getAttribute('aria-label')).toBe('Codex is not logged in on mac');
   expect(row?.querySelector('.quota')?.getAttribute('aria-valuenow')).toBe('62');
 }
 
@@ -143,7 +143,7 @@ describe('logins in an agent’s own home', () => {
     for (const none of [undefined, null, []]) {
       await act(async () => root.render(agents(none)));
       expect(rows()).toHaveLength(0);
-      expect(container.querySelector('.info-panel')?.textContent).toContain('Sign-in not known');
+      expect(container.querySelector('.info-panel')?.textContent).toContain('Login not known');
       expect(container.textContent?.includes('no machines reported')).toBe(Array.isArray(none));
     }
     await act(async () => root.render(agents([machine('mac', [{ ...home, line: undefined }])])));
@@ -152,16 +152,55 @@ describe('logins in an agent’s own home', () => {
   });
 
   it('only gives advice about the person’s CLI when the agent uses it', async () => {
-    const harness = { name: 'codex', found: true, access: [{ kind: 'subscription', label: 'Subscription', models: [], any_model: true }] };
-    const { container } = await render(
-      <AgentsDialog loadHarnesses={async () => [harness]} machines={[signedOut]} createAgent={vi.fn()} updateAgent={vi.fn()} onClose={vi.fn()} />
-    );
-    await flush();
-    expect(container.querySelector('.sign-in-fault')?.textContent).toContain('Sign in to Codex on mac');
-    await click(container.querySelector('[data-home="agent"]'));
-    expect(container.querySelector('.sign-in-fault')).toBeNull();
-    await click(container.querySelector('[data-home="person"]'));
-    expect(container.querySelector('.sign-in-fault')).not.toBeNull();
+    const access = [{ kind: 'subscription', label: 'Subscription', models: [], any_model: true }, { kind: 'api', label: 'API key', models: [], any_model: true }];
+    const harnesses = [{ name: 'claude', found: true, access }, { name: 'codex', found: true, access }];
+    const out: RunnerInfo = { ...mac, harnesses: [{ name: 'claude', found: true, login: 'no' }, { name: 'codex', found: true, login: 'no' }] };
+    const fault = () => document.querySelector('.sign-in-fault')?.textContent;
+    const open = async (edit?: SavedAgent) => {
+      unmountAll();
+      await render(<AgentsDialog loadHarnesses={async () => harnesses} {...packagesFor(harnesses)} machines={[out]} createAgent={vi.fn()} updateAgent={vi.fn()} onClose={vi.fn()} edit={edit} />);
+      await flush();
+    };
+    // A new one: Claude Code keeps to the machine's login, Codex gets one of its own.
+    await open();
+    expect(fault()).toBe('Log in to Claude Code on mac.');
+    await choose(document, 'package', 'codex');
+    expect(fault()).toBeUndefined();
+    // A saved one: what it has, and an edit of its tool sets its login again.
+    await open({ ...agent, harness: 'claude', login: 'machine' });
+    expect(fault()).toBe('Log in to Claude Code on mac.');
+    await click(document.querySelector('[data-access="api"]'));
+    expect(fault()).toBeUndefined();
+    await click(document.querySelector('[data-access="subscription"]'));
+    await choose(document, 'harness', 'codex');
+    expect(fault()).toBeUndefined();
+    await open({ ...agent, login: 'home' });
+    expect(fault()).toBeUndefined();
+    // One saved before 0.7.8 never gets a login: its home says whose it uses.
+    await open({ ...agent, harness: 'claude' });
+    expect(fault()).toBeUndefined();
+    await open(personal);
+    expect(fault()).toBe('Log in to Codex on mac.');
+  });
+
+  it('reads the login its turns use, for each value of login', async () => {
+    const claude: SavedAgent = { ...agent, harness: 'claude' };
+    const at = (login: string): RunnerInfo => ({ ...machine('mac', []), harnesses: [{ name: 'claude', found: true, login }] });
+    // machine: the tool's own login there, and no table of logins of its own.
+    expect(signInOf({ ...claude, login: 'machine' }, [], [at('yes')])).toEqual({ ok: true, title: 'Claude Code is logged in on mac' });
+    expect(signInOf({ ...claude, login: 'machine' }, [], [at('no')])).toEqual({ ok: false, title: 'Claude Code is not logged in on mac' });
+    // home: the one in its home, whatever the machine's own says.
+    expect(signInOf({ ...agent, login: 'home' }, [], [mac])).toEqual({ ok: false, title: 'Helper (Codex) is not logged in on mac' });
+    // none: a key.
+    expect(signInOf({ ...claude, access: 'api', login: 'none' }, [], [at('no')])?.title).toContain('is not set');
+    window.history.replaceState(null, '', '/agents#a1');
+    const { root, container } = await render(agents([mac], { ...agent, login: 'home' }));
+    expect(container.querySelector('.home-logins')).not.toBeNull();
+    for (const a of [{ ...claude, login: 'machine' as const }, { ...claude, access: 'api', login: 'none' as const }]) {
+      await act(async () => root.render(agents([mac], a)));
+      expect(container.querySelector('.info-panel')?.textContent).toContain(agent.name);
+      expect(container.querySelector('.info-panel')?.textContent).not.toMatch(/login/i);
+    }
   });
 
   it('lists only the selected machine’s reported homes apart from the personal CLI login', async () => {
@@ -211,10 +250,16 @@ describe('logins in an agent’s own home', () => {
     expect(container.querySelector('.form-error')).toBeNull();
   });
 
-  it.each(['subscription', 'api'])('shows the runners error when another agent has a separate home (%s)', async (access) => {
-    const { container } = await openLogins('/agents#a2', undefined, [personal, { ...agent, access }]);
+  it.each<[boolean, Partial<SavedAgent>]>([
+    [true, {}],
+    [true, { login: 'home' }],
+    [false, { login: 'machine' }],
+    [false, { access: 'api' }],
+    [false, { access: 'api', login: 'none' }],
+  ])('shows the runners error (%s) when another agent, whose login the machines report, is %j', async (shown, other) => {
+    const { container } = await openLogins('/agents#a2', undefined, [personal, { ...agent, ...other }]);
     expect(container.querySelector('.info-panel')?.textContent).toContain(personal.name);
-    expect(container.querySelector('.form-error')?.textContent).toBe(unavailable);
+    expect(container.querySelector('.form-error')?.textContent).toBe(shown ? unavailable : undefined);
   });
 
   it.each(pages)('uses the agent id for copying when its name is unavailable on %s', async (path) => {
@@ -233,7 +278,7 @@ describe('logins in an agent’s own home', () => {
     expect(container.querySelector('.form-error')?.textContent).toBe(unavailable);
     expect(container.textContent).not.toContain('no machines reported');
     expect(container.textContent).not.toContain('No machines yet');
-    if (path === '/agents#a1') expect(container.querySelector('.info-panel')?.textContent).toContain('Sign-in not known');
+    if (path === '/agents#a1') expect(container.querySelector('.info-panel')?.textContent).toContain('Login not known');
     expect(container.querySelector('.home-logins button, .home-line')).toBeNull();
     await refresh(mac);
     expect(container.textContent).not.toContain(unavailable);
@@ -254,12 +299,12 @@ describe('logins in an agent’s own home', () => {
         expect(rows()[0].cells[0].textContent).toBe(mac.name);
         expectPersonalPlan(container);
         for (const scope of ['.row.agent[data-agent="a1"]', '.info-panel']) {
-          expect(container.querySelector(`${scope} [data-state="needs"]`)?.getAttribute('aria-label')).toBe('Helper (Codex) is not signed in on mac');
+          expect(container.querySelector(`${scope} [data-state="needs"]`)?.getAttribute('aria-label')).toBe('Helper (Codex) is not logged in on mac');
         }
       }
     };
     expectLastReport();
-    expect(container.querySelector('.home-logins th:last-child')?.textContent).toBe('Sign-in');
+    expect(container.querySelector('.home-logins th:last-child')?.textContent).toBe('Login');
     expect(rows()[0].cells[1].firstElementChild?.textContent).toBe('no');
     expect(write).not.toHaveBeenCalled();
     await copyCommand(agent.name);
